@@ -98,6 +98,28 @@
   #callbar button { height: 44px; padding: 0 14px; }
   #callbar .ok { background: #16a34a; color: #fff; }
   #callbar.ringing .ctext::before { content: '📞 '; animation: blink 1s infinite; }
+  #callbar { flex-wrap: wrap; }
+  #callbtns { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+  .route { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); margin-left: 6px; }
+  /* видео */
+  #videos { display: none; position: relative; background: #000; border-bottom: 1px solid var(--line); }
+  #videos.on { display: block; }
+  #remote-video { display: block; width: 100%; max-height: 45vh; min-height: 180px; object-fit: contain; background: #000; }
+  #videos.blur #remote-video { filter: blur(28px); }
+  #videos .veil {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center; text-align: center;
+    color: #fff; font-weight: 600; background: rgba(0,0,0,.35); cursor: pointer; padding: 12px;
+  }
+  #videos.blur .veil { display: flex; }
+  #videos .novideo { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: #aaa; font-size: 14px; }
+  #videos.remote-off .novideo { display: flex; }
+  #videos.remote-off #remote-video { visibility: hidden; }
+  #local-video {
+    position: absolute; right: 8px; bottom: 8px; width: 28%; max-width: 160px; border-radius: 8px;
+    border: 2px solid rgba(255,255,255,.6); transform: scaleX(-1); display: none; background: #222;
+  }
+  #local-video.on { display: block; }
+  .warn { font-size: 13px; color: var(--muted); border-left: 3px solid var(--danger); padding-left: 10px; }
   .msg.voice { display: flex; align-items: center; gap: 8px; padding: 6px 10px; }
   .msg.voice .play {
     width: 36px; height: 36px; padding: 0; border-radius: 50%; flex-shrink: 0; font-size: 14px;
@@ -157,12 +179,25 @@
         <input type="radio" name="gender" id="g-f" value="female"><label for="g-f">👩 Эмэгтэй</label>
       </div>
     </div>
+    <p class="warn">Зөвхөн 18 ба түүнээс дээш настай хүмүүст. Зохисгүй зүйл бичих, үзүүлэхийг хориглоно — ийм хүнтэй таарвал «⚠ Мэдээлэх» дарна уу.</p>
     <div class="error" id="error"></div>
     <button type="submit">Чат эхлүүлэх</button>
   </form>
 
   <section id="chat" class="card">
-    <div class="status"><span id="status">Хүн хайж байна…</span><span id="me" class="who"></span></div>
+    <div class="status">
+      <span id="status">Хүн хайж байна…</span>
+      <span style="display:flex;gap:8px;align-items:center">
+        <button type="button" id="report" class="secondary" style="display:none;padding:4px 10px;font-size:13px" title="Зохисгүй хэрэглэгчийг мэдээлэх">⚠ Мэдээлэх</button>
+        <span id="me" class="who"></span>
+      </span>
+    </div>
+    <div id="videos">
+      <video id="remote-video" autoplay playsinline muted></video>
+      <div class="novideo">Нөгөө хүний камер унтраастай</div>
+      <div class="veil" id="veil">Видео ирлээ — харахын тулд дарна уу</div>
+      <video id="local-video" autoplay playsinline muted></video>
+    </div>
     <div id="messages"></div>
     <div class="typing" id="typing"></div>
     <div id="callbar">
@@ -224,6 +259,7 @@
   function setChatting(on) {
     input.disabled = sendBtn.disabled = $('attach').disabled = $('mic').disabled = !on;
     $('call').disabled = !on || !!call;
+    $('report').style.display = on ? '' : 'none';
     if (!on && typeof cancelRecording === 'function') cancelRecording();
     if (!on && call) endCall('Дуудлага дууслаа.', true);
     if (on) input.focus();
@@ -506,7 +542,11 @@
     call.pc = pc;
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
     pc.onicecandidate = (e) => { if (e.candidate) signal('ice', { candidate: e.candidate.toJSON() }); };
-    pc.ontrack = (e) => { remoteAudio.srcObject = e.streams[0]; remoteAudio.play().catch(() => {}); };
+    pc.ontrack = (e) => {
+      if (e.track.kind === 'video') { remoteVideo.srcObject = new MediaStream([e.track]); return; }
+      remoteAudio.srcObject = new MediaStream([e.track]);
+      remoteAudio.play().catch(() => {});
+    };
     pc.onconnectionstatechange = () => {
       if (!call || call.pc !== pc) return;
       if (pc.connectionState === 'connected' && call.state !== 'active') startActive();
@@ -522,12 +562,135 @@
   function startActive() {
     call.state = 'active';
     call.start = Date.now();
-    const muteBtn = () => [call.muted ? '🔇' : '🎙️', 'secondary', toggleMute];
-    const render = () => callUI('Дуудлага явагдаж байна', [muteBtn(), ['Таслах', 'danger', () => endCall('Дуудлага дууслаа.', true)]]);
+    const render = () => {
+      const text = call.videoAsked ? 'Видео зөвшөөрөл хүлээж байна…' : 'Дуудлага явагдаж байна';
+      callUI(text, [
+        [call.muted ? '🔇' : '🎙️', 'secondary', toggleMute],
+        [call.camOn ? '📹 Унтраах' : '📹', 'secondary', videoButton],
+        ['⚠', 'secondary', reportPartner],
+        ['Таслах', 'danger', () => endCall('Дуудлага дууслаа.', true)],
+      ]);
+      $('callbtns').children[2].title = 'Мэдээлэх';
+    };
     call.render = render;
     render();
-    call.tick = setInterval(() => { $('calltime').textContent = fmt((Date.now() - call.start) / 1000); }, 500);
+    call.tick = setInterval(() => {
+      $('calltime').innerHTML = '';
+      $('calltime').append(fmt((Date.now() - call.start) / 1000));
+      if (call.route) {
+        const r = document.createElement('span');
+        r.className = 'route';
+        r.textContent = call.route === 'relay' ? 'Metered-ээр' : 'Шууд';
+        $('calltime').append(r);
+      }
+    }, 500);
+    detectRoute();
   }
+
+  // шууд холбогдсон уу, Metered (TURN)-ээр дамжиж байна уу
+  async function detectRoute() {
+    if (!call || !call.pc) return;
+    try {
+      const stats = await call.pc.getStats();
+      let pair = null;
+      stats.forEach((r) => {
+        if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId);
+      });
+      if (!pair) stats.forEach((r) => { if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pair = r; });
+      if (!pair) return setTimeout(detectRoute, 1000);
+      const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
+      call.route = (local && local.candidateType === 'relay') || (remote && remote.candidateType === 'relay') ? 'relay' : 'direct';
+    } catch (e) {}
+  }
+
+  // ---------- видео ----------
+  // Хоёулаа зөвшөөрсөн үед л камер асна. Ирсэн видео эхлээд бүдэг харагдана.
+  const remoteVideo = $('remote-video'), localVideo = $('local-video'), videos = $('videos');
+  function videoSender() {
+    const t = call && call.pc && call.pc.getTransceivers().find((x) => x.receiver.track && x.receiver.track.kind === 'video');
+    return t && t.sender;
+  }
+
+  function videoButton() {
+    if (!call || call.state !== 'active') return;
+    if (call.camOn) return cameraOff();
+    if (call.videoAllowed) return cameraOn();
+    if (call.videoAsked) return;
+    call.videoAsked = true;
+    signal('video-ask');
+    call.render();
+  }
+
+  async function cameraOn() {
+    const sender = videoSender();
+    if (!sender) { sys('Видео дуудлага эхлүүлж чадсангүй. Дуудлагаа тасалж дахин залгана уу.'); return; }
+    let cam;
+    try {
+      cam = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { max: 20 } },
+      });
+    } catch (e) {
+      sys(e && e.name === 'NotAllowedError' ? 'Камер ашиглах зөвшөөрөл өгөөгүй байна.' : 'Камер олдсонгүй.');
+      return;
+    }
+    if (!call) { cam.getTracks().forEach((t) => t.stop()); return; }
+    const track = cam.getVideoTracks()[0];
+    await sender.replaceTrack(track);
+    // Metered-ийн квотыг хэмнэхийн тулд чанарыг хязгаарлана
+    try {
+      const p = sender.getParameters();
+      if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+      p.encodings[0].maxBitrate = call.route === 'relay' ? 250000 : 600000;
+      await sender.setParameters(p);
+    } catch (e) {}
+    call.cam = cam;
+    call.camOn = true;
+    localVideo.srcObject = cam;
+    localVideo.classList.add('on');
+    showVideos();
+    signal('video-on');
+    call.render();
+  }
+
+  async function cameraOff() {
+    if (!call) return;
+    const sender = videoSender();
+    if (sender) await sender.replaceTrack(null).catch(() => {});
+    if (call.cam) call.cam.getTracks().forEach((t) => t.stop());
+    call.cam = null;
+    call.camOn = false;
+    localVideo.srcObject = null;
+    localVideo.classList.remove('on');
+    signal('video-off');
+    if (!call.remoteOn) videos.classList.remove('on');
+    call.render();
+  }
+
+  function showVideos() {
+    videos.classList.add('on');
+    videos.classList.toggle('remote-off', !call.remoteOn);
+  }
+
+  $('veil').addEventListener('click', () => { videos.classList.remove('blur'); if (call) call.unblurred = true; });
+
+  function askVideoConsent() {
+    callUI('Нөгөө хүн видео асаахыг хүсэж байна', [
+      ['Зөвшөөрөх', 'ok', () => { call.videoAllowed = true; signal('video-ok'); call.render(); cameraOn(); }],
+      ['Үгүй', 'danger', () => { signal('video-no'); call.render(); }],
+    ], true);
+  }
+
+  function reportPartner() {
+    if (!confirm('Энэ хүнийг зохисгүй үйлдэл хийсэн гэж мэдээлэх үү? Чат дуусч, энэ хүнтэй дахин таарахгүй.')) return;
+    endCall(null, true);
+    socket.emit('report');
+  }
+  $('report').addEventListener('click', reportPartner);
+  socket.on('reported', () => {
+    state = 'idle'; setChatting(false); setNextLabel();
+    $('status').textContent = 'Мэдээлэл хүлээж авлаа';
+    sys('Баярлалаа. Энэ хүнтэй дахин таарахгүй. «Хайх» дарж шинэ хүнтэй холбогдоно уу.');
+  });
 
   function toggleMute() {
     if (!call || !call.stream) return;
@@ -544,8 +707,13 @@
     const dur = call.start ? ` (${fmt((Date.now() - call.start) / 1000)})` : '';
     if (call.pc) call.pc.close();
     if (call.stream) call.stream.getTracks().forEach((t) => t.stop());
+    if (call.cam) call.cam.getTracks().forEach((t) => t.stop());
     call = null;
     remoteAudio.srcObject = null;
+    remoteVideo.srcObject = null;
+    localVideo.srcObject = null;
+    localVideo.classList.remove('on');
+    videos.classList.remove('on', 'blur', 'remote-off');
     $('callbar').classList.remove('on', 'ringing');
     $('calltime').textContent = '';
     $('call').disabled = state !== 'chatting';
@@ -615,6 +783,8 @@
             if (e.message !== 'cancelled') endCall(micError(e), true);
             return;
           }
+          // видеоны сувгийг урьдчилан нээнэ — дараа нь камер асаахад дахин тохиролцох шаардлагагүй
+          call.pc.addTransceiver('video', { direction: 'sendrecv' });
           const offer = await call.pc.createOffer();
           await call.pc.setLocalDescription(offer);
           signal('offer', { sdp: call.pc.localDescription.toJSON() });
@@ -623,6 +793,9 @@
         case 'offer': {
           if (!call || !call.pc || call.role !== 'callee') return;
           await call.pc.setRemoteDescription(m.sdp);
+          call.pc.getTransceivers().forEach((t) => {
+            if (t.receiver.track && t.receiver.track.kind === 'video') t.direction = 'sendrecv';
+          });
           await flushIce();
           const answer = await call.pc.createAnswer();
           await call.pc.setLocalDescription(answer);
@@ -633,6 +806,36 @@
           if (!call || !call.pc || call.role !== 'caller') return;
           await call.pc.setRemoteDescription(m.sdp);
           await flushIce();
+          break;
+        case 'video-ask':
+          if (!call || call.state !== 'active') return;
+          if (call.videoAllowed) { signal('video-ok'); return; }
+          askVideoConsent();
+          break;
+        case 'video-ok':
+          if (!call || call.state !== 'active') return;
+          call.videoAllowed = true;
+          call.videoAsked = false;
+          await cameraOn();
+          call.render();
+          break;
+        case 'video-no':
+          if (!call) return;
+          call.videoAsked = false;
+          call.render();
+          sys('📹 Нөгөө хүн видеог зөвшөөрсөнгүй.');
+          break;
+        case 'video-on':
+          if (!call) return;
+          call.remoteOn = true;
+          if (!call.unblurred) videos.classList.add('blur');
+          showVideos();
+          break;
+        case 'video-off':
+          if (!call) return;
+          call.remoteOn = false;
+          if (call.camOn) showVideos();
+          else videos.classList.remove('on', 'blur');
           break;
         case 'ice':
           if (!call || !m.candidate) return;

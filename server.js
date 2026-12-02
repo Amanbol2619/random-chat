@@ -114,6 +114,8 @@ function findPartner(s) {
     .map((id) => sessions.get(id))
     .filter((w) => w.sid !== s.sid && (!MATCH_OPPOSITE || w.profile.gender === want));
   // саяын хүнтэйгээ дахин таарахгүй, өөр хүн байвал
+  // мэдээлсэн/блоклосон хүнтэй дахин таарахгүй
+  candidates = candidates.filter((w) => !s.blocked.has(w.sid) && !w.blocked.has(s.sid));
   const fresh = candidates.filter((w) => w.sid !== s.lastPartner);
   if (fresh.length) candidates = fresh;
   const close = candidates.filter((w) => Math.abs(w.profile.age - me.age) <= AGE_RANGE);
@@ -180,7 +182,10 @@ async function getIceServers() {
 }
 
 // дуудлагын дохиог зөвхөн хамтрагч руу дамжуулна
-const CALL_TYPES = new Set(['ring', 'accept', 'decline', 'busy', 'offer', 'answer', 'ice', 'end']);
+const CALL_TYPES = new Set([
+  'ring', 'accept', 'decline', 'busy', 'offer', 'answer', 'ice', 'end',
+  'video-ask', 'video-ok', 'video-no', 'video-on', 'video-off', // видео: хоёулаа зөвшөөрсөн үед л асна
+]);
 const MAX_SIGNAL = 20 * 1024;
 
 io.on('connection', (socket) => {
@@ -207,7 +212,7 @@ io.on('connection', (socket) => {
     s.pending = [];
   } else {
     if (!SID_RE.test(sid || '') || sessions.has(sid)) sid = crypto.randomBytes(16).toString('hex');
-    s = { sid, socket, profile: null, partner: null, lastPartner: null, pending: [], timer: null };
+    s = { sid, socket, profile: null, partner: null, lastPartner: null, pending: [], timer: null, blocked: new Set() };
     sessions.set(sid, s);
     socket.emit('fresh', { sid });
   }
@@ -231,6 +236,17 @@ io.on('connection', (socket) => {
   });
 
   socket.on('find', () => findPartner(s));
+
+  // зохисгүй хэрэглэгчийг мэдээлэх: чат дуусна, дахин хэзээ ч таарахгүй
+  socket.on('report', () => {
+    const p = partner();
+    if (!p) return;
+    s.blocked.add(p.sid);
+    p.blocked.add(s.sid);
+    console.log(`report: ${s.sid.slice(0, 6)} reported ${p.sid.slice(0, 6)}`);
+    unpair(s);
+    socket.emit('reported');
+  });
 
   socket.on('stop', () => {
     removeFromQueue(s.sid);
