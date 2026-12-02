@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="mn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Random Chat</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #fff; --text: #1d1f23; --muted: #6b7280;
+    --line: #e5e7eb; --accent: #4f46e5; --accent-text: #fff;
+    --me: #4f46e5; --me-text: #fff; --them: #eef0f3; --them-text: #1d1f23;
+    --danger: #dc2626; --male: #2563eb; --female: #db2777;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111317; --card: #1a1d23; --text: #e8eaee; --muted: #9aa1ad;
+      --line: #2a2e36; --accent: #6366f1; --them: #262a32; --them-text: #e8eaee;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text);
+    display: flex; justify-content: center;
+  }
+  .app { width: 100%; max-width: 720px; height: 100%; display: flex; flex-direction: column; padding: 16px; gap: 12px; }
+  header { display: flex; align-items: center; justify-content: space-between; }
+  header h1 { font-size: 20px; margin: 0; }
+  .online { font-size: 14px; color: var(--muted); }
+  .online b { color: #16a34a; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+
+  /* профайл */
+  #setup { padding: 28px; margin: auto 0; display: flex; flex-direction: column; gap: 18px; }
+  #setup h2 { margin: 0; font-size: 22px; }
+  #setup p { margin: 0; color: var(--muted); }
+  label.field { display: flex; flex-direction: column; gap: 6px; font-weight: 600; font-size: 14px; }
+  input[type=number], #input {
+    font: inherit; padding: 12px 14px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  }
+  .genders { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .genders input { display: none; }
+  .genders label {
+    border: 2px solid var(--line); border-radius: 12px; padding: 14px; text-align: center;
+    cursor: pointer; font-weight: 600; user-select: none;
+  }
+  .genders input[value=male]:checked + label { border-color: var(--male); color: var(--male); }
+  .genders input[value=female]:checked + label { border-color: var(--female); color: var(--female); }
+  .error { color: var(--danger); font-size: 14px; min-height: 18px; }
+
+  button {
+    font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 12px 18px; cursor: pointer;
+    background: var(--accent); color: var(--accent-text);
+  }
+  button.secondary { background: var(--them); color: var(--text); }
+  button.danger { background: var(--danger); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+
+  /* чат */
+  #chat { flex: 1; display: none; flex-direction: column; min-height: 0; }
+  .status { padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 14px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+  .status .who { font-weight: 600; color: var(--text); }
+  #messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 6px; }
+  .msg { max-width: 78%; padding: 9px 13px; border-radius: 16px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.me { align-self: flex-end; background: var(--me); color: var(--me-text); border-bottom-right-radius: 4px; }
+  .msg.them { align-self: flex-start; background: var(--them); color: var(--them-text); border-bottom-left-radius: 4px; }
+  .sys { align-self: center; font-size: 13px; color: var(--muted); text-align: center; padding: 4px 0; }
+  .typing { font-size: 13px; color: var(--muted); padding: 0 16px 6px; height: 20px; }
+  .bar { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
+  #input { flex: 1; min-width: 0; }
+  .spinner { width: 28px; height: 28px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite; margin: 8px auto; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (max-width: 480px) { .bar button { padding: 12px; } #setup { padding: 20px; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>💬 Random Chat</h1>
+    <div class="online">Онлайн: <b id="online">0</b></div>
+  </header>
+
+  <form id="setup" class="card">
+    <div>
+      <h2>Танилцъя</h2>
+      <p>Насаа, хүйсээ оруулаад эсрэг хүйсийн санамсаргүй хүнтэй чатлаарай.</p>
+    </div>
+    <label class="field">Нас
+      <input type="number" id="age" min="18" max="99" placeholder="Жишээ: 24" required>
+    </label>
+    <div class="field" style="display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:14px">Хүйс
+      <div class="genders">
+        <input type="radio" name="gender" id="g-m" value="male"><label for="g-m">👨 Эрэгтэй</label>
+        <input type="radio" name="gender" id="g-f" value="female"><label for="g-f">👩 Эмэгтэй</label>
+      </div>
+    </div>
+    <div class="error" id="error"></div>
+    <button type="submit">Чат эхлүүлэх</button>
+  </form>
+
+  <section id="chat" class="card">
+    <div class="status"><span id="status">Хүн хайж байна…</span><span id="me" class="who"></span></div>
+    <div id="messages"></div>
+    <div class="typing" id="typing"></div>
+    <form class="bar" id="send-form">
+      <button type="button" id="next" class="secondary">Дараагийн</button>
+      <input id="input" autocomplete="off" maxlength="1000" placeholder="Мессеж бичих…" disabled>
+      <button type="submit" id="send" disabled>Илгээх</button>
+    </form>
+  </section>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+  const socket = io();
+  const $ = (id) => document.getElementById(id);
+  const setup = $('setup'), chat = $('chat'), messages = $('messages');
+  const input = $('input'), sendBtn = $('send'), nextBtn = $('next');
+  const GENDER = { male: 'Эрэгтэй', female: 'Эмэгтэй' };
+  let state = 'idle'; // idle | waiting | chatting
+  let typingTimer = null, sentTyping = false;
+
+  socket.on('online', (n) => { $('online').textContent = n; });
+
+  function sys(text, spinner) {
+    const el = document.createElement('div');
+    el.className = 'sys';
+    el.textContent = text;
+    if (spinner) { const s = document.createElement('div'); s.className = 'spinner'; el.appendChild(s); }
+    messages.appendChild(el);
+    messages.scrollTop = messages.scrollHeight;
+  }
+  function bubble(text, who) {
+    const el = document.createElement('div');
+    el.className = 'msg ' + who;
+    el.textContent = text;
+    messages.appendChild(el);
+    messages.scrollTop = messages.scrollHeight;
+  }
+  function setChatting(on) {
+    input.disabled = sendBtn.disabled = !on;
+    if (on) input.focus();
+  }
+  function setNextLabel() {
+    nextBtn.textContent = state === 'chatting' ? 'Дараагийн' : state === 'waiting' ? 'Зогсоох' : 'Хайх';
+    nextBtn.className = state === 'waiting' ? 'danger' : 'secondary';
+  }
+  function find() {
+    messages.innerHTML = '';
+    $('typing').textContent = '';
+    state = 'waiting'; setChatting(false); setNextLabel();
+    $('status').textContent = 'Хүн хайж байна…';
+    socket.emit('find');
+  }
+
+  setup.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const age = $('age').value;
+    const g = document.querySelector('input[name=gender]:checked');
+    $('error').textContent = '';
+    if (!g) { $('error').textContent = 'Хүйсээ сонгоно уу'; return; }
+    socket.emit('profile', { age, gender: g.value }, (res) => {
+      if (!res.ok) { $('error').textContent = res.error; return; }
+      $('me').textContent = `Та: ${GENDER[g.value]}, ${age}`;
+      setup.style.display = 'none';
+      chat.style.display = 'flex';
+      find();
+    });
+  });
+
+  socket.on('waiting', () => sys('Эсрэг хүйсийн хүн хайж байна…', true));
+  socket.on('matched', (p) => {
+    messages.innerHTML = '';
+    state = 'chatting'; setNextLabel(); setChatting(true);
+    const who = `${GENDER[p.gender]}, ${p.age} настай`;
+    $('status').textContent = 'Холбогдсон: ' + who;
+    sys(`Та ${who} хүнтэй холбогдлоо. Мэнд мэдээрэй 👋`);
+  });
+  socket.on('message', (t) => { $('typing').textContent = ''; bubble(t, 'them'); });
+  socket.on('typing', (on) => { $('typing').textContent = on ? 'Бичиж байна…' : ''; });
+  socket.on('partner-left', () => {
+    state = 'idle'; setChatting(false); setNextLabel();
+    $('typing').textContent = '';
+    $('status').textContent = 'Холболт тасарсан';
+    sys('Нөгөө хүн чатаас гарлаа. «Хайх» дарж шинэ хүнтэй холбогдоно уу.');
+  });
+  socket.on('stopped', () => {
+    state = 'idle'; setChatting(false); setNextLabel();
+    $('status').textContent = 'Зогссон';
+    sys('Хайлт зогслоо.');
+  });
+  socket.on('need-profile', () => { chat.style.display = 'none'; setup.style.display = 'flex'; });
+  socket.on('disconnect', () => {
+    state = 'idle'; setChatting(false); setNextLabel();
+    sys('Сервертэй холболт тасарлаа…');
+  });
+
+  nextBtn.addEventListener('click', () => {
+    if (state === 'waiting') socket.emit('stop');
+    else find();
+  });
+
+  $('send-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const t = input.value.trim();
+    if (!t || state !== 'chatting') return;
+    socket.emit('message', t);
+    bubble(t, 'me');
+    input.value = '';
+    socket.emit('typing', false); sentTyping = false;
+  });
+
+  input.addEventListener('input', () => {
+    if (!sentTyping) { socket.emit('typing', true); sentTyping = true; }
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => { socket.emit('typing', false); sentTyping = false; }, 1500);
+  });
+
+  // Esc = дараагийн хүн
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && chat.style.display === 'flex') nextBtn.click();
+  });
+</script>
+</body>
+</html>
