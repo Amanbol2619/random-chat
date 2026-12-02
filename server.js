@@ -137,12 +137,30 @@ function findPartner(s) {
 const SID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
 // ---------- аудио дуудлага: ICE (STUN/TURN) серверүүд ----------
-// Metered.ca-ийн түлхүүрийг Render-ын Environment-д хийнэ: METERED_DOMAIN, METERED_API_KEY.
-// Түлхүүр байхгүй бол зөвхөн STUN ашиглана (Wi-Fi дээр ихэнхдээ ажиллана).
+// Metered.ca-ийн эрхийг Render-ын Environment-д хийнэ:
+//   METERED_USERNAME + METERED_PASSWORD (шинэ dashboard-ын credential), эсвэл
+//   METERED_DOMAIN + METERED_API_KEY (хуучин dashboard).
+// Аль нь ч байхгүй бол зөвхөн STUN ашиглана (Wi-Fi дээр ихэнхдээ ажиллана).
 const STUN = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
 let iceCache = { at: 0, servers: null };
 
+function meteredStatic() {
+  const username = process.env.METERED_USERNAME;
+  const credential = process.env.METERED_PASSWORD;
+  if (!username || !credential) return null;
+  const host = process.env.METERED_RELAY || 'global.relay.metered.ca';
+  return [
+    { urls: `stun:stun.relay.metered.ca:80` },
+    { urls: `turn:${host}:80`, username, credential },
+    { urls: `turn:${host}:80?transport=tcp`, username, credential },
+    { urls: `turn:${host}:443`, username, credential },
+    { urls: `turns:${host}:443?transport=tcp`, username, credential },
+  ];
+}
+
 async function getIceServers() {
+  const fixed = meteredStatic();
+  if (fixed) return [...STUN, ...fixed];
   const domain = process.env.METERED_DOMAIN;
   const key = process.env.METERED_API_KEY;
   if (!domain || !key) return STUN;
