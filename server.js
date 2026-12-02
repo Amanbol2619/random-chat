@@ -136,6 +136,35 @@ function findPartner(s) {
 
 const SID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
+// ---------- аудио дуудлага: ICE (STUN/TURN) серверүүд ----------
+// Metered.ca-ийн түлхүүрийг Render-ын Environment-д хийнэ: METERED_DOMAIN, METERED_API_KEY.
+// Түлхүүр байхгүй бол зөвхөн STUN ашиглана (Wi-Fi дээр ихэнхдээ ажиллана).
+const STUN = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+let iceCache = { at: 0, servers: null };
+
+async function getIceServers() {
+  const domain = process.env.METERED_DOMAIN;
+  const key = process.env.METERED_API_KEY;
+  if (!domain || !key) return STUN;
+  if (iceCache.servers && Date.now() - iceCache.at < 10 * 60 * 1000) return iceCache.servers;
+  try {
+    const url = `https://${domain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(key)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const list = await res.json();
+    if (!Array.isArray(list) || !list.length) throw new Error('empty');
+    iceCache = { at: Date.now(), servers: [...STUN, ...list] };
+    return iceCache.servers;
+  } catch (e) {
+    console.error('TURN credentials failed:', e.message);
+    return STUN;
+  }
+}
+
+// дуудлагын дохиог зөвхөн хамтрагч руу дамжуулна
+const CALL_TYPES = new Set(['ring', 'accept', 'decline', 'busy', 'offer', 'answer', 'ice', 'end']);
+const MAX_SIGNAL = 20 * 1024;
+
 io.on('connection', (socket) => {
   let sid = socket.handshake.auth && socket.handshake.auth.sid;
   let s = SID_RE.test(sid || '') ? sessions.get(sid) : null;
@@ -242,6 +271,24 @@ io.on('connection', (socket) => {
     lastVoice = now;
     deliver(p, 'voice', { type, data, duration });
     done({ ok: true });
+  });
+
+  socket.on('ice', async (_, ack) => {
+    if (typeof ack !== 'function') return;
+    if (!partner()) return ack({ iceServers: STUN }); // зөвхөн чатлаж байгаа хүнд TURN эрх өгнө
+    ack({ iceServers: await getIceServers() });
+  });
+
+  let signalStamps = [];
+  socket.on('call', (msg) => {
+    if (!msg || !CALL_TYPES.has(msg.type)) return;
+    if (JSON.stringify(msg).length > MAX_SIGNAL) return;
+    const now = Date.now();
+    signalStamps = signalStamps.filter((t) => now - t < 1000);
+    if (signalStamps.length >= 50) return;
+    signalStamps.push(now);
+    const p = partner();
+    if (isOnline(p)) p.socket.emit('call', msg);
   });
 
   socket.on('typing', (on) => {
