@@ -29,6 +29,17 @@ function imageType(buf) {
   return null;
 }
 
+const MAX_VOICE = 2 * 1024 * 1024; // дуут мессеж 2MB хүртэл (2 минут ~0.5MB)
+const MAX_VOICE_SEC = 120;
+// WebM (Chrome, Android), MP4 (iPhone Safari), Ogg (Firefox)
+function audioType(buf) {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'audio/webm';
+  if (buf.toString('ascii', 4, 8) === 'ftyp') return 'audio/mp4';
+  if (buf.toString('ascii', 0, 4) === 'OggS') return 'audio/ogg';
+  return null;
+}
+
 /*
  * Нэг хэрэглэгч = нэг session. Socket тасарч дахин холбогдоход (утсан дээр өөр апп руу орох г.м.)
  * session нь 4 минут хадгалагдаж, хамтрагч нь хүлээнэ.
@@ -55,7 +66,7 @@ function removeFromQueue(sid) {
 function deliver(s, event, data) {
   if (!s) return;
   if (isOnline(s)) return s.socket.emit(event, data);
-  if ((event === 'message' || event === 'image') && s.pending.length < MAX_PENDING) {
+  if ((event === 'message' || event === 'image' || event === 'voice') && s.pending.length < MAX_PENDING) {
     s.pending.push([event, data]);
   }
 }
@@ -203,6 +214,29 @@ io.on('connection', (socket) => {
 
     lastImage = now;
     deliver(p, 'image', { type, data });
+    done({ ok: true });
+  });
+
+  let lastVoice = 0;
+  socket.on('voice', (msg, ack) => {
+    const done = (r) => typeof ack === 'function' && ack(r);
+    const data = msg && msg.data;
+    if (!Buffer.isBuffer(data) || data.length > MAX_VOICE) return done({ ok: false, error: 'Дуут мессеж хэт урт байна' });
+    const type = audioType(data);
+    if (!type) return done({ ok: false, error: 'Дууны формат танигдсангүй' });
+
+    const now = Date.now();
+    if (now - lastVoice < 1000) return done({ ok: false, error: 'Түр хүлээгээд дахин явуулна уу' });
+
+    const p = partner();
+    if (!p) return done({ ok: false, error: 'Холбогдсон хүн алга' });
+
+    let duration = Number(msg.duration);
+    if (!Number.isFinite(duration)) duration = 0;
+    duration = Math.max(0, Math.min(MAX_VOICE_SEC, Math.round(duration)));
+
+    lastVoice = now;
+    deliver(p, 'voice', { type, data, duration });
     done({ ok: true });
   });
 

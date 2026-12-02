@@ -82,7 +82,23 @@
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
     color: #fff; font-size: 14px; font-weight: 600; background: rgba(0,0,0,.35); padding: 8px;
   }
-  #attach { font-size: 18px; padding: 10px 14px; }
+  #attach, #mic { font-size: 18px; padding: 10px 14px; }
+  /* дуу бичлэг */
+  #recbar { display: none; align-items: center; gap: 10px; padding: 12px; border-top: 1px solid var(--line); }
+  #recbar.on { display: flex; }
+  #recbar .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--danger); animation: blink 1s infinite; }
+  #recbar .time { font-variant-numeric: tabular-nums; font-weight: 600; flex: 1; }
+  #recbar button { height: 48px; min-width: 48px; font-size: 18px; }
+  @keyframes blink { 50% { opacity: .2; } }
+  .msg.voice { display: flex; align-items: center; gap: 8px; padding: 6px 10px; }
+  .msg.voice .play {
+    width: 36px; height: 36px; padding: 0; border-radius: 50%; flex-shrink: 0; font-size: 14px;
+    background: rgba(255,255,255,.25); color: inherit;
+  }
+  .msg.them.voice .play { background: var(--accent); color: #fff; }
+  .msg.voice .track { width: 130px; height: 4px; border-radius: 2px; background: rgba(127,127,127,.35); overflow: hidden; }
+  .msg.voice .track i { display: block; height: 100%; width: 0; background: currentColor; }
+  .msg.voice .dur { font-size: 13px; font-variant-numeric: tabular-nums; min-width: 34px; }
   #lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: none; align-items: center; justify-content: center; z-index: 10; cursor: zoom-out; }
   #lightbox img { max-width: 95vw; max-height: 95vh; border-radius: 8px; }
   .spinner { width: 28px; height: 28px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite; margin: 8px auto; }
@@ -94,12 +110,14 @@
     /* утсан дээр: бичих талбар бүтэн өргөнөөр дээр, товчнууд доор */
     .bar {
       padding: 8px; gap: 6px; display: grid;
-      grid-template-columns: auto auto 1fr auto;
-      grid-template-areas: "input input input input" "next attach . send";
+      grid-template-columns: auto auto auto 1fr auto;
+      grid-template-areas: "input input input input input" "next attach mic . send";
     }
     #input { grid-area: input; min-height: 52px; }
     #next { grid-area: next; }
     #attach { grid-area: attach; }
+    #mic { grid-area: mic; }
+    #recbar { padding: 8px; }
     #send { grid-area: send; }
     .bar button { height: 42px; padding: 0 14px; min-width: 48px; font-size: 18px; }
     #messages { padding: 12px; }
@@ -136,9 +154,16 @@
     <div class="status"><span id="status">Хүн хайж байна…</span><span id="me" class="who"></span></div>
     <div id="messages"></div>
     <div class="typing" id="typing"></div>
+    <div id="recbar">
+      <span class="dot"></span>
+      <span class="time" id="rectime">0:00</span>
+      <button type="button" id="rec-cancel" class="secondary" title="Цуцлах">✕</button>
+      <button type="button" id="rec-send" title="Илгээх">➤</button>
+    </div>
     <form class="bar" id="send-form">
       <button type="button" id="next" class="secondary">Дараагийн</button>
       <button type="button" id="attach" class="secondary" title="Зураг илгээх" disabled>📷</button>
+      <button type="button" id="mic" class="secondary" title="Дуут мессеж" disabled>🎤</button>
       <input type="file" id="file" accept="image/*" hidden>
       <textarea id="input" rows="1" autocomplete="off" maxlength="1000" placeholder="Мессеж бичих…" disabled></textarea>
       <button type="submit" id="send" disabled>Илгээх</button>
@@ -179,7 +204,8 @@
     messages.scrollTop = messages.scrollHeight;
   }
   function setChatting(on) {
-    input.disabled = sendBtn.disabled = $('attach').disabled = !on;
+    input.disabled = sendBtn.disabled = $('attach').disabled = $('mic').disabled = !on;
+    if (!on && typeof cancelRecording === 'function') cancelRecording();
     if (on) input.focus();
   }
   // утсан дээр товчнуудыг дүрс болгож бичих талбарт зай гаргана
@@ -425,6 +451,118 @@
   chat.addEventListener('dragover', (e) => e.preventDefault());
   chat.addEventListener('drop', (e) => { e.preventDefault(); sendImage(e.dataTransfer.files[0]); });
 
+  // ---------- дуут мессеж ----------
+  const MAX_REC_SEC = 120;
+  const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  let rec = null; // { recorder, stream, chunks, start, timer, send }
+
+  function voiceBubble(url, duration, who) {
+    const el = document.createElement('div');
+    el.className = 'msg voice ' + who;
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'play'; btn.textContent = '▶';
+    const track = document.createElement('div'); track.className = 'track';
+    const bar = document.createElement('i'); track.appendChild(bar);
+    const dur = document.createElement('span'); dur.className = 'dur'; dur.textContent = fmt(duration);
+    const audio = new Audio();
+    audio.preload = 'metadata';
+    audio.src = url;
+    btn.addEventListener('click', () => {
+      if (audio.paused) {
+        document.querySelectorAll('audio').forEach((a) => a !== audio && a.pause());
+        audio.play().catch(() => sys('Энэ дууг таны төхөөрөмж тоглуулж чадсангүй.'));
+      } else audio.pause();
+    });
+    audio.addEventListener('play', () => { btn.textContent = '❚❚'; });
+    audio.addEventListener('pause', () => { btn.textContent = '▶'; });
+    audio.addEventListener('ended', () => { btn.textContent = '▶'; bar.style.width = '0'; dur.textContent = fmt(duration); });
+    audio.addEventListener('timeupdate', () => {
+      const total = Number.isFinite(audio.duration) ? audio.duration : duration;
+      if (total) bar.style.width = Math.min(100, (audio.currentTime / total) * 100) + '%';
+      dur.textContent = fmt(audio.currentTime);
+    });
+    el.append(btn, track, dur);
+    messages.appendChild(el);
+    messages.scrollTop = messages.scrollHeight;
+  }
+
+  function pickMime() {
+    if (!window.MediaRecorder) return null;
+    for (const t of ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm']) {
+      if (MediaRecorder.isTypeSupported(t)) return t;
+    }
+    return '';
+  }
+
+  function showRecbar(on) {
+    $('recbar').classList.toggle('on', on);
+    $('send-form').style.display = on ? 'none' : '';
+  }
+
+  async function startRecording() {
+    if (rec || state !== 'chatting') return;
+    const mime = pickMime();
+    if (mime === null || !navigator.mediaDevices) { sys('Таны хөтөч дуу бичихийг дэмжихгүй байна.'); return; }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (e) {
+      sys('Микрофон ашиглах зөвшөөрөл өгөөгүй байна. Хөтчийн тохиргооноос микрофоныг зөвшөөрнө үү.');
+      return;
+    }
+    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined);
+    rec = { recorder, stream, chunks: [], start: Date.now(), send: false };
+    recorder.ondataavailable = (e) => { if (e.data.size) rec && rec.chunks.push(e.data); };
+    recorder.onstop = finishRecording;
+    recorder.start(250);
+    $('rectime').textContent = '0:00';
+    rec.timer = setInterval(() => {
+      const s = (Date.now() - rec.start) / 1000;
+      $('rectime').textContent = fmt(s);
+      if (s >= MAX_REC_SEC) stopRecording(true); // 2 минутад автоматаар илгээнэ
+    }, 250);
+    showRecbar(true);
+  }
+
+  function stopRecording(send) {
+    if (!rec) return;
+    rec.send = send;
+    clearInterval(rec.timer);
+    if (rec.recorder.state !== 'inactive') rec.recorder.stop();
+    else finishRecording();
+  }
+  function cancelRecording() { stopRecording(false); }
+
+  function finishRecording() {
+    if (!rec) return;
+    const { stream, chunks, start, send, recorder } = rec;
+    rec = null;
+    stream.getTracks().forEach((t) => t.stop());
+    showRecbar(false);
+    const duration = Math.round((Date.now() - start) / 1000);
+    if (!send || state !== 'chatting') return;
+    if (duration < 1) { sys('Дуут мессеж хэт богино байна.'); return; }
+    const blob = new Blob(chunks, { type: (recorder.mimeType || 'audio/webm').split(';')[0] });
+    const mic = $('mic');
+    mic.disabled = true;
+    blob.arrayBuffer().then((buf) => {
+      socket.emit('voice', { data: buf, duration }, (res) => {
+        mic.disabled = state !== 'chatting';
+        if (res && res.ok) voiceBubble(URL.createObjectURL(blob), duration, 'me');
+        else sys((res && res.error) || 'Дуут мессеж илгээгдсэнгүй.');
+      });
+    });
+  }
+
+  $('mic').addEventListener('click', startRecording);
+  $('rec-send').addEventListener('click', () => stopRecording(true));
+  $('rec-cancel').addEventListener('click', cancelRecording);
+
+  socket.on('voice', ({ type, data, duration }) => {
+    $('typing').textContent = '';
+    voiceBubble(URL.createObjectURL(new Blob([data], { type })), duration, 'them');
+  });
+
   socket.on('image', ({ type, data }) => {
     $('typing').textContent = '';
     imageBubble(URL.createObjectURL(new Blob([data], { type })), 'them');
@@ -434,6 +572,7 @@
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (lightbox.style.display === 'flex') { lightbox.style.display = 'none'; return; }
+    if (rec) { cancelRecording(); return; }
     if (chat.style.display === 'flex') nextBtn.click();
   });
 </script>
