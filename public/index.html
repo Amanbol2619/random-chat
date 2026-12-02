@@ -24,7 +24,7 @@
     background: var(--bg); color: var(--text);
     display: flex; justify-content: center;
   }
-  .app { width: 100%; max-width: 720px; height: 100%; display: flex; flex-direction: column; padding: 16px; gap: 12px; }
+  .app { width: 100%; max-width: 720px; height: 100%; height: 100dvh; display: flex; flex-direction: column; padding: 16px; gap: 12px; }
   header { display: flex; align-items: center; justify-content: space-between; }
   header h1 { font-size: 20px; margin: 0; }
   .online { font-size: 14px; color: var(--muted); }
@@ -68,8 +68,12 @@
   .msg.them { align-self: flex-start; background: var(--them); color: var(--them-text); border-bottom-left-radius: 4px; }
   .sys { align-self: center; font-size: 13px; color: var(--muted); text-align: center; padding: 4px 0; }
   .typing { font-size: 13px; color: var(--muted); padding: 0 16px 6px; height: 20px; }
-  .bar { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
-  #input { flex: 1; min-width: 0; }
+  .bar { display: flex; align-items: flex-end; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
+  .bar button { height: 48px; flex-shrink: 0; }
+  #input {
+    flex: 1; min-width: 0; resize: none; font-size: 16px; line-height: 1.4;
+    min-height: 48px; max-height: 140px; overflow-y: auto; display: block;
+  }
   .msg.img { padding: 4px; background: transparent; }
   .msg.img img { display: block; max-width: 100%; max-height: 300px; border-radius: 12px; cursor: zoom-in; }
   .blurwrap { position: relative; overflow: hidden; border-radius: 12px; cursor: pointer; }
@@ -83,7 +87,24 @@
   #lightbox img { max-width: 95vw; max-height: 95vh; border-radius: 8px; }
   .spinner { width: 28px; height: 28px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite; margin: 8px auto; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  @media (max-width: 480px) { .bar button { padding: 12px; } #setup { padding: 20px; } }
+  @media (max-width: 600px) {
+    .app { padding: 8px; gap: 8px; }
+    header h1 { font-size: 18px; }
+    #setup { padding: 20px; }
+    /* утсан дээр: бичих талбар бүтэн өргөнөөр дээр, товчнууд доор */
+    .bar {
+      padding: 8px; gap: 6px; display: grid;
+      grid-template-columns: auto auto 1fr auto;
+      grid-template-areas: "input input input input" "next attach . send";
+    }
+    #input { grid-area: input; min-height: 52px; }
+    #next { grid-area: next; }
+    #attach { grid-area: attach; }
+    #send { grid-area: send; }
+    .bar button { height: 42px; padding: 0 14px; min-width: 48px; font-size: 18px; }
+    #messages { padding: 12px; }
+    .msg { max-width: 85%; }
+  }
 </style>
 </head>
 <body>
@@ -119,7 +140,7 @@
       <button type="button" id="next" class="secondary">Дараагийн</button>
       <button type="button" id="attach" class="secondary" title="Зураг илгээх" disabled>📷</button>
       <input type="file" id="file" accept="image/*" hidden>
-      <input id="input" autocomplete="off" maxlength="1000" placeholder="Мессеж бичих…" disabled>
+      <textarea id="input" rows="1" autocomplete="off" maxlength="1000" placeholder="Мессеж бичих…" disabled></textarea>
       <button type="submit" id="send" disabled>Илгээх</button>
     </form>
   </section>
@@ -157,10 +178,31 @@
     input.disabled = sendBtn.disabled = $('attach').disabled = !on;
     if (on) input.focus();
   }
+  // утсан дээр товчнуудыг дүрс болгож бичих талбарт зай гаргана
+  const mobile = window.matchMedia('(max-width: 600px)');
   function setNextLabel() {
-    nextBtn.textContent = state === 'chatting' ? 'Дараагийн' : state === 'waiting' ? 'Зогсоох' : 'Хайх';
+    const m = mobile.matches;
+    nextBtn.textContent = state === 'chatting' ? (m ? '⏭' : 'Дараагийн')
+      : state === 'waiting' ? (m ? '✕' : 'Зогсоох') : (m ? '🔍' : 'Хайх');
+    nextBtn.title = state === 'chatting' ? 'Дараагийн' : state === 'waiting' ? 'Зогсоох' : 'Хайх';
     nextBtn.className = state === 'waiting' ? 'danger' : 'secondary';
+    sendBtn.textContent = m ? '➤' : 'Илгээх';
   }
+  mobile.addEventListener('change', setNextLabel);
+
+  // бичих талбар мөрөө дагаж томорно
+  function autoGrow() {
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight + 2, 140) + 'px';
+  }
+  input.addEventListener('input', autoGrow);
+  // компьютер дээр Enter = илгээх, Shift+Enter = шинэ мөр. Утсан дээр Enter = шинэ мөр.
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !mobile.matches && !e.isComposing) {
+      e.preventDefault();
+      $('send-form').requestSubmit();
+    }
+  });
   function find() {
     messages.innerHTML = '';
     $('typing').textContent = '';
@@ -223,6 +265,8 @@
     socket.emit('message', t);
     bubble(t, 'me');
     input.value = '';
+    autoGrow();
+    input.focus(); // утсан дээр гар хаагдахгүй
     socket.emit('typing', false); sentTyping = false;
   });
 
