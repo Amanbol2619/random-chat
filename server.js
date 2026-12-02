@@ -13,7 +13,18 @@ const AGE_RANGE = 5;       // эхлээд ±5 насны зөрүүтэй хү�
 const app = express();
 app.use(express.static(path.join(__dirname, 'public')));
 const server = http.createServer(app);
-const io = new Server(server);
+const MAX_IMAGE = 2 * 1024 * 1024; // зураг 2MB хүртэл (клиент шахаж явуулна)
+const IMAGE_GAP_MS = 2000;         // 2 секундэд нэг зураг
+const io = new Server(server, { maxHttpBufferSize: MAX_IMAGE + 100 * 1024 });
+
+// зөвхөн JPEG/PNG/WEBP файлыг эхний байтаар нь шалгана
+function imageType(buf) {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
 
 // хүлээж байгаа хүмүүс: { id, age, gender }
 let waiting = [];
@@ -117,6 +128,25 @@ io.on('connection', (socket) => {
     const pid = partners.get(socket.id);
     const p = pid && io.sockets.sockets.get(pid);
     if (p) p.emit('message', text);
+  });
+
+  let lastImage = 0;
+  socket.on('image', (data, ack) => {
+    const done = (r) => typeof ack === 'function' && ack(r);
+    if (!Buffer.isBuffer(data) || data.length > MAX_IMAGE) return done({ ok: false, error: 'Зураг хэт том байна' });
+    const type = imageType(data);
+    if (!type) return done({ ok: false, error: 'Зөвхөн JPG, PNG, WEBP зураг' });
+
+    const now = Date.now();
+    if (now - lastImage < IMAGE_GAP_MS) return done({ ok: false, error: 'Түр хүлээгээд дахин явуулна уу' });
+
+    const pid = partners.get(socket.id);
+    const p = pid && io.sockets.sockets.get(pid);
+    if (!p) return done({ ok: false, error: 'Холбогдсон хүн алга' });
+
+    lastImage = now;
+    p.emit('image', { type, data });
+    done({ ok: true });
   });
 
   socket.on('typing', (on) => {
