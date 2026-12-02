@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Random Chat</title>
+<title>Amo Chat</title>
 <style>
   :root {
     --bg: #f4f5f7; --card: #fff; --text: #1d1f23; --muted: #6b7280;
@@ -110,7 +110,7 @@
 <body>
 <div class="app">
   <header>
-    <h1>💬 Random Chat</h1>
+    <h1>💬 Amo Chat</h1>
     <div class="online">Онлайн: <b id="online">0</b></div>
   </header>
 
@@ -149,7 +149,11 @@
 
 <script src="/socket.io/socket.io.js"></script>
 <script>
-  const socket = io();
+  // session id: түр тасраад дахин холбогдоход сервер биднийг танина
+  let sid = null;
+  try { sid = sessionStorage.getItem('rc-sid'); } catch (e) {}
+  const socket = io({ auth: (cb) => cb({ sid }) });
+  let myProfile = null;
   const $ = (id) => document.getElementById(id);
   const setup = $('setup'), chat = $('chat'), messages = $('messages');
   const input = $('input'), sendBtn = $('send'), nextBtn = $('next');
@@ -219,28 +223,70 @@
     if (!g) { $('error').textContent = 'Хүйсээ сонгоно уу'; return; }
     socket.emit('profile', { age, gender: g.value }, (res) => {
       if (!res.ok) { $('error').textContent = res.error; return; }
-      $('me').textContent = `Та: ${GENDER[g.value]}, ${age}`;
-      setup.style.display = 'none';
-      chat.style.display = 'flex';
+      myProfile = { age: Number(age), gender: g.value };
+      showChat();
       find();
     });
   });
 
-  socket.on('waiting', () => sys('Эсрэг хүйсийн хүн хайж байна…', true));
-  socket.on('matched', (p) => {
-    messages.innerHTML = '';
+  function showChat() {
+    $('me').textContent = `Та: ${GENDER[myProfile.gender]}, ${myProfile.age}`;
+    setup.style.display = 'none';
+    chat.style.display = 'flex';
+  }
+  function startChatting(p, clear) {
+    if (clear) messages.innerHTML = '';
     state = 'chatting'; setNextLabel(); setChatting(true);
     const who = `${GENDER[p.gender]}, ${p.age} настай`;
     $('status').textContent = 'Холбогдсон: ' + who;
+    return who;
+  }
+  function partnerGone(text) {
+    state = 'idle'; setChatting(false); setNextLabel();
+    $('typing').textContent = '';
+    $('status').textContent = 'Холболт тасарсан';
+    sys(text);
+  }
+
+  socket.on('waiting', () => sys('Эсрэг хүйсийн хүн хайж байна…', true));
+  socket.on('matched', (p) => {
+    const who = startChatting(p, true);
     sys(`Та ${who} хүнтэй холбогдлоо. Мэнд мэдээрэй 👋`);
   });
   socket.on('message', (t) => { $('typing').textContent = ''; bubble(t, 'them'); });
   socket.on('typing', (on) => { $('typing').textContent = on ? 'Бичиж байна…' : ''; });
-  socket.on('partner-left', () => {
-    state = 'idle'; setChatting(false); setNextLabel();
+  socket.on('partner-left', () => partnerGone('Нөгөө хүн чатаас гарлаа. «Хайх» дарж шинэ хүнтэй холбогдоно уу.'));
+  socket.on('partner-away', () => {
     $('typing').textContent = '';
-    $('status').textContent = 'Холболт тасарсан';
-    sys('Нөгөө хүн чатаас гарлаа. «Хайх» дарж шинэ хүнтэй холбогдоно уу.');
+    sys('Нөгөө хүн түр гарсан байна. 4 минут хүлээнэ — бичсэн мессеж тань буцаж ирэхэд нь хүргэгдэнэ.');
+  });
+  socket.on('partner-back', () => sys('Нөгөө хүн буцаж ирлээ 👋'));
+
+  // шинэ session (анх орох, эсвэл 4 минутаас удаан тасарсан)
+  socket.on('fresh', ({ sid: newSid }) => {
+    sid = newSid;
+    try { sessionStorage.setItem('rc-sid', sid); } catch (e) {}
+    if (!myProfile) return;
+    socket.emit('profile', myProfile, () => {
+      if (state === 'chatting') partnerGone('Холболт удаан тасарсан тул чат дууслаа. «Хайх» дарж шинэ хүнтэй холбогдоно уу.');
+      else if (state === 'waiting') socket.emit('find');
+    });
+  });
+  // түр тасраад буцаж холбогдлоо
+  socket.on('resume', ({ profile, partner }) => {
+    if (profile && !myProfile) { myProfile = profile; showChat(); } // хуудас дахин ачаалагдсан
+    if (partner) {
+      const wasChatting = state === 'chatting';
+      const who = startChatting(partner, !wasChatting);
+      sys(wasChatting ? 'Дахин холбогдлоо ✅' : `Та ${who} хүнтэй чатлаж байсан. Үргэлжлүүлээрэй 👋`);
+    } else if (state === 'chatting') {
+      partnerGone('Таныг байхгүй байхад нөгөө хүн чатаас гарсан байна. «Хайх» дарж шинэ хүнтэй холбогдоно уу.');
+    } else if (state === 'waiting') {
+      socket.emit('find');
+    } else if (myProfile) {
+      setNextLabel();
+      $('status').textContent = '«Хайх» дарж шинэ хүнтэй холбогдоно уу';
+    }
   });
   socket.on('stopped', () => {
     state = 'idle'; setChatting(false); setNextLabel();
@@ -249,8 +295,22 @@
   });
   socket.on('need-profile', () => { chat.style.display = 'none'; setup.style.display = 'flex'; });
   socket.on('disconnect', () => {
-    state = 'idle'; setChatting(false); setNextLabel();
-    sys('Сервертэй холболт тасарлаа…');
+    // чатыг дуусгахгүй: socket.io өөрөө дахин холбогдоно, бичсэн мессеж хадгалагдаад дараа нь явна
+    $('typing').textContent = '';
+    if (state !== 'idle') sys('Холболт түр тасарлаа, дахин холбогдож байна…');
+  });
+  // энэ чатыг өөр таб авсан бол энд дахин холбогдохгүй
+  let replaced = false;
+  socket.on('replaced', () => {
+    replaced = true;
+    state = 'idle'; setChatting(false);
+    nextBtn.disabled = true;
+    $('status').textContent = 'Энэ чат өөр таб дээр нээгдсэн';
+    sys('Энэ чат өөр таб дээр үргэлжилж байна.');
+  });
+  // утсан дээр апп руугаа буцаж ороход шууд холбогдоно
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !socket.connected && !replaced) socket.connect();
   });
 
   nextBtn.addEventListener('click', () => {

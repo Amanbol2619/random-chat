@@ -1,20 +1,23 @@
 const path = require('path');
 const http = require('http');
+const crypto = require('crypto');
 const express = require('express');
 const { Server } = require('socket.io');
 
 const PORT = process.env.PORT || 3000;
-const MAX_LEN = 1000;      // нэг мессежийн дээд урт
-const MSG_PER_SEC = 5;     // спамаас хамгаалах
+const MAX_LEN = 1000;              // нэг мессежийн дээд урт
+const MSG_PER_SEC = 5;             // спамаас хамгаалах
 const MIN_AGE = 18;
 const MAX_AGE = 99;
-const AGE_RANGE = 5;       // эхлээд ±5 насны зөрүүтэй хүн хайна
+const AGE_RANGE = 5;               // эхлээд ±5 насны зөрүүтэй хүн хайна
+const MAX_IMAGE = 2 * 1024 * 1024; // зураг 2MB хүртэл (клиент шахаж явуулна)
+const IMAGE_GAP_MS = 2000;         // 2 секундэд нэг зураг
+const GRACE_MS = 4 * 60 * 1000;    // өөр апп руу ороод буцаж ирэхийг 4 минут хүлээнэ
+const MAX_PENDING = 100;           // хүлээх хугацаанд хадгалах мессежийн тоо
 
 const app = express();
 app.use(express.static(path.join(__dirname, 'public')));
 const server = http.createServer(app);
-const MAX_IMAGE = 2 * 1024 * 1024; // зураг 2MB хүртэл (клиент шахаж явуулна)
-const IMAGE_GAP_MS = 2000;         // 2 секундэд нэг зураг
 const io = new Server(server, { maxHttpBufferSize: MAX_IMAGE + 100 * 1024 });
 
 // зөвхөн JPEG/PNG/WEBP файлыг эхний байтаар нь шалгана
@@ -26,73 +29,131 @@ function imageType(buf) {
   return null;
 }
 
-// хүлээж байгаа хүмүүс: { id, age, gender }
-let waiting = [];
-// socket id -> хамтрагчийн socket id
-const partners = new Map();
+/*
+ * Нэг хэрэглэгч = нэг session. Socket тасарч дахин холбогдоход (утсан дээр өөр апп руу орох г.м.)
+ * session нь 4 минут хадгалагдаж, хамтрагч нь хүлээнэ.
+ * sid -> { sid, socket, profile, partner, lastPartner, pending: [], timer }
+ */
+const sessions = new Map();
+let waiting = []; // хайж байгаа хүмүүсийн sid
 
 const OPPOSITE = { male: 'female', female: 'male' };
 
+function isOnline(s) {
+  return !!(s && s.socket && s.socket.connected);
+}
+
 function broadcastOnline() {
-  io.emit('online', io.engine.clientsCount);
+  io.emit('online', sessions.size);
 }
 
-function removeFromQueue(id) {
-  waiting = waiting.filter((w) => w.id !== id);
+function removeFromQueue(sid) {
+  waiting = waiting.filter((w) => w !== sid);
 }
 
-function leavePartner(socket, reason) {
-  const pid = partners.get(socket.id);
-  if (!pid) return;
-  partners.delete(socket.id);
-  partners.delete(pid);
-  const p = io.sockets.sockets.get(pid);
-  if (p) p.emit('partner-left', reason);
+// хамтрагч руу илгээнэ; түр гарсан бол мессеж, зургийг дараа нь хүргэхээр хадгална
+function deliver(s, event, data) {
+  if (!s) return;
+  if (isOnline(s)) return s.socket.emit(event, data);
+  if ((event === 'message' || event === 'image') && s.pending.length < MAX_PENDING) {
+    s.pending.push([event, data]);
+  }
+}
+
+function unpair(s, notify = true) {
+  const p = s.partner && sessions.get(s.partner);
+  s.partner = null;
+  s.pending = [];
+  if (!p) return;
+  p.partner = null;
+  p.pending = [];
+  // хамтрагч түр гарсан бол буцаж ирэхэд нь «resume» дээр мэдэгдэнэ
+  if (notify && isOnline(p)) p.socket.emit('partner-left');
+}
+
+function destroy(s) {
+  clearTimeout(s.timer);
+  removeFromQueue(s.sid);
+  unpair(s);
+  sessions.delete(s.sid);
+  broadcastOnline();
 }
 
 function pickRandom(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-function findPartner(socket) {
-  const me = socket.data.profile;
-  if (!me) return socket.emit('need-profile');
+function findPartner(s) {
+  const me = s.profile;
+  if (!me) return s.socket.emit('need-profile');
 
-  leavePartner(socket, 'next');
-  removeFromQueue(socket.id);
+  unpair(s);
+  removeFromQueue(s.sid);
 
-  // хаагдсан эсвэл аль хэдийн хосолсон хүмүүсийг цэвэрлэнэ
-  waiting = waiting.filter(
-    (w) => io.sockets.sockets.has(w.id) && !partners.has(w.id)
-  );
+  // хаагдсан, түр гарсан, хосолсон хүмүүсийг дарааллаас хасна
+  waiting = waiting.filter((id) => {
+    const w = sessions.get(id);
+    return w && isOnline(w) && !w.partner;
+  });
 
   const want = OPPOSITE[me.gender];
-  let candidates = waiting.filter((w) => w.gender === want && w.id !== socket.id);
+  let candidates = waiting.map((id) => sessions.get(id)).filter((w) => w.profile.gender === want && w.sid !== s.sid);
   // саяын хүнтэйгээ дахин таарахгүй, өөр хүн байвал
-  const fresh = candidates.filter((w) => w.id !== socket.data.lastPartner);
+  const fresh = candidates.filter((w) => w.sid !== s.lastPartner);
   if (fresh.length) candidates = fresh;
-  const close = candidates.filter((w) => Math.abs(w.age - me.age) <= AGE_RANGE);
-  const pick = close.length ? pickRandom(close) : candidates.length ? pickRandom(candidates) : null;
+  const close = candidates.filter((w) => Math.abs(w.profile.age - me.age) <= AGE_RANGE);
+  const p = close.length ? pickRandom(close) : candidates.length ? pickRandom(candidates) : null;
 
-  if (!pick) {
-    waiting.push({ id: socket.id, age: me.age, gender: me.gender });
-    socket.emit('waiting');
+  if (!p) {
+    waiting.push(s.sid);
+    s.socket.emit('waiting');
     return;
   }
 
-  removeFromQueue(pick.id);
-  const p = io.sockets.sockets.get(pick.id);
-  partners.set(socket.id, p.id);
-  partners.set(p.id, socket.id);
-  socket.data.lastPartner = p.id;
-  p.data.lastPartner = socket.id;
-  socket.emit('matched', p.data.profile);
-  p.emit('matched', me);
+  removeFromQueue(p.sid);
+  s.partner = p.sid;
+  p.partner = s.sid;
+  s.lastPartner = p.sid;
+  p.lastPartner = s.sid;
+  s.socket.emit('matched', p.profile);
+  p.socket.emit('matched', me);
 }
 
+const SID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+
 io.on('connection', (socket) => {
+  let sid = socket.handshake.auth && socket.handshake.auth.sid;
+  let s = SID_RE.test(sid || '') ? sessions.get(sid) : null;
+
+  if (s) {
+    // утсан дээр хуучин холболт «амьд» мэт үлдсэн байж болно — шинэ холболт түүнийг орлоно
+    if (isOnline(s) && s.socket.id !== socket.id) {
+      const old = s.socket;
+      s.socket = socket;
+      old.emit('replaced');
+      old.disconnect(true);
+    }
+    // буцаж ирлээ
+    clearTimeout(s.timer);
+    s.socket = socket;
+    const p = s.partner && sessions.get(s.partner);
+    socket.emit('resume', { profile: s.profile, partner: p ? p.profile : null });
+    if (p) {
+      for (const [ev, data] of s.pending) socket.emit(ev, data);
+      if (isOnline(p)) p.socket.emit('partner-back');
+    }
+    s.pending = [];
+  } else {
+    if (!SID_RE.test(sid || '') || sessions.has(sid)) sid = crypto.randomBytes(16).toString('hex');
+    s = { sid, socket, profile: null, partner: null, lastPartner: null, pending: [], timer: null };
+    sessions.set(sid, s);
+    socket.emit('fresh', { sid });
+  }
   broadcastOnline();
+
   let stamps = [];
+  let lastImage = 0;
+  const partner = () => s.partner && sessions.get(s.partner);
 
   socket.on('profile', (data, ack) => {
     const age = parseInt(data && data.age, 10);
@@ -103,15 +164,15 @@ io.on('connection', (socket) => {
     if (!OPPOSITE[gender]) {
       return ack && ack({ ok: false, error: 'Хүйсээ сонгоно уу' });
     }
-    socket.data.profile = { age, gender };
+    s.profile = { age, gender };
     ack && ack({ ok: true });
   });
 
-  socket.on('find', () => findPartner(socket));
+  socket.on('find', () => findPartner(s));
 
   socket.on('stop', () => {
-    removeFromQueue(socket.id);
-    leavePartner(socket, 'stop');
+    removeFromQueue(s.sid);
+    unpair(s);
     socket.emit('stopped');
   });
 
@@ -125,12 +186,9 @@ io.on('connection', (socket) => {
     if (stamps.length >= MSG_PER_SEC) return;
     stamps.push(now);
 
-    const pid = partners.get(socket.id);
-    const p = pid && io.sockets.sockets.get(pid);
-    if (p) p.emit('message', text);
+    deliver(partner(), 'message', text);
   });
 
-  let lastImage = 0;
   socket.on('image', (data, ack) => {
     const done = (r) => typeof ack === 'function' && ack(r);
     if (!Buffer.isBuffer(data) || data.length > MAX_IMAGE) return done({ ok: false, error: 'Зураг хэт том байна' });
@@ -140,28 +198,32 @@ io.on('connection', (socket) => {
     const now = Date.now();
     if (now - lastImage < IMAGE_GAP_MS) return done({ ok: false, error: 'Түр хүлээгээд дахин явуулна уу' });
 
-    const pid = partners.get(socket.id);
-    const p = pid && io.sockets.sockets.get(pid);
+    const p = partner();
     if (!p) return done({ ok: false, error: 'Холбогдсон хүн алга' });
 
     lastImage = now;
-    p.emit('image', { type, data });
+    deliver(p, 'image', { type, data });
     done({ ok: true });
   });
 
   socket.on('typing', (on) => {
-    const pid = partners.get(socket.id);
-    const p = pid && io.sockets.sockets.get(pid);
-    if (p) p.emit('typing', !!on);
+    const p = partner();
+    if (isOnline(p)) p.socket.emit('typing', !!on);
   });
 
+  // хэрэглэгч өөрөө хаасан (таб хаах, «гарах»)
+  socket.on('leave', () => destroy(s));
+
   socket.on('disconnect', () => {
-    removeFromQueue(socket.id);
-    leavePartner(socket, 'disconnect');
-    broadcastOnline();
+    if (s.socket !== socket || !sessions.has(s.sid)) return; // аль хэдийн шинэ socket-оор холбогдсон
+    removeFromQueue(s.sid);
+    const p = partner();
+    if (isOnline(p)) p.socket.emit('partner-away', GRACE_MS);
+    clearTimeout(s.timer);
+    s.timer = setTimeout(() => destroy(s), GRACE_MS);
   });
 });
 
 server.listen(PORT, () => {
-  console.log(`Random chat: http://localhost:${PORT}`);
+  console.log(`Amo Chat:http://localhost:${PORT}`);
 });
