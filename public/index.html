@@ -82,7 +82,7 @@
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
     color: #fff; font-size: 14px; font-weight: 600; background: rgba(0,0,0,.35); padding: 8px;
   }
-  #attach, #mic, #call { font-size: 18px; padding: 10px 14px; }
+  #attach, #mic, #call, #vcall { font-size: 18px; padding: 10px 14px; }
   /* дуу бичлэг */
   #recbar { display: none; align-items: center; gap: 10px; padding: 12px; border-top: 1px solid var(--line); }
   #recbar.on { display: flex; }
@@ -140,14 +140,15 @@
     /* утсан дээр: бичих талбар бүтэн өргөнөөр дээр, товчнууд доор */
     .bar {
       padding: 8px; gap: 6px; display: grid;
-      grid-template-columns: auto auto auto auto 1fr auto;
-      grid-template-areas: "input input input input input input" "next attach mic call . send";
+      grid-template-columns: auto auto auto auto auto 1fr auto;
+      grid-template-areas: "input input input input input input input" "next attach mic call vcall . send";
     }
     #input { grid-area: input; min-height: 52px; }
     #next { grid-area: next; }
     #attach { grid-area: attach; }
     #mic { grid-area: mic; }
     #call { grid-area: call; }
+    #vcall { grid-area: vcall; }
     #callbar { padding: 8px; gap: 6px; }
     #callbar button { padding: 0 10px; }
     #recbar { padding: 8px; }
@@ -217,6 +218,7 @@
       <button type="button" id="attach" class="secondary" title="Зураг илгээх" disabled>📷</button>
       <button type="button" id="mic" class="secondary" title="Дуут мессеж" disabled>🎤</button>
       <button type="button" id="call" class="secondary" title="Аудио дуудлага" disabled>📞</button>
+      <button type="button" id="vcall" class="secondary" title="Видео дуудлага" disabled>🎥</button>
       <input type="file" id="file" accept="image/*" hidden>
       <textarea id="input" rows="1" autocomplete="off" maxlength="1000" placeholder="Мессеж бичих…" disabled></textarea>
       <button type="submit" id="send" disabled>Илгээх</button>
@@ -258,7 +260,7 @@
   }
   function setChatting(on) {
     input.disabled = sendBtn.disabled = $('attach').disabled = $('mic').disabled = !on;
-    $('call').disabled = !on || !!call;
+    $('call').disabled = $('vcall').disabled = !on || !!call;
     $('report').style.display = on ? '' : 'none';
     if (!on && typeof cancelRecording === 'function') cancelRecording();
     if (!on && call) endCall('Дуудлага дууслаа.', true);
@@ -574,6 +576,7 @@
     };
     call.render = render;
     render();
+    if (call.video && call.videoAllowed) cameraOn();
     call.tick = setInterval(() => {
       $('calltime').innerHTML = '';
       $('calltime').append(fmt((Date.now() - call.start) / 1000));
@@ -716,7 +719,7 @@
     videos.classList.remove('on', 'blur', 'remote-off');
     $('callbar').classList.remove('on', 'ringing');
     $('calltime').textContent = '';
-    $('call').disabled = state !== 'chatting';
+    $('call').disabled = $('vcall').disabled = state !== 'chatting';
     if (msg) sys('📞 ' + msg + (msg.startsWith('Дуудлага дууслаа') ? dur : ''));
   }
 
@@ -726,24 +729,27 @@
       : 'Микрофон олдсонгүй эсвэл ашиглах боломжгүй байна.';
   }
 
-  function startCall() {
+  function startCall(video) {
+    video = video === true;
     if (call || state !== 'chatting') return;
     if (!window.RTCPeerConnection || !navigator.mediaDevices) { sys('Таны хөтөч дуудлага дэмжихгүй байна.'); return; }
-    call = { role: 'caller', state: 'ringing', pendingIce: [] };
-    $('call').disabled = true;
-    signal('ring');
-    callUI('Дуудаж байна…', [['Цуцлах', 'danger', () => endCall('Дуудлагаа цуцаллаа.', true)]], true);
+    // видео дуудлага хийсэн хүн камер асаахыг аль хэдийн зөвшөөрсөн гэж үзнэ
+    call = { role: 'caller', state: 'ringing', pendingIce: [], video, videoAllowed: video };
+    $('call').disabled = $('vcall').disabled = true;
+    signal('ring', { video });
+    callUI(video ? 'Видео дуудлага хийж байна…' : 'Дуудаж байна…', [['Цуцлах', 'danger', () => endCall('Дуудлагаа цуцаллаа.', true)]], true);
     call.ringTimer = setTimeout(() => endCall('Хариу өгсөнгүй.', true), RING_MS);
   }
 
-  async function acceptCall() {
+  async function acceptCall(withVideo) {
     if (!call || call.state !== 'incoming') return;
     clearTimeout(call.ringTimer);
+    call.videoAllowed = call.video = call.video && withVideo === true;
     call.state = 'connecting';
     callUI('Холбогдож байна…', [['Таслах', 'danger', () => endCall('Дуудлага дууслаа.', true)]]);
     try {
       await setupPeer();
-      signal('accept');
+      signal('accept', { video: call.video });
     } catch (e) {
       if (e.message === 'cancelled') return;
       signal('decline');
@@ -756,10 +762,12 @@
       switch (m.type) {
         case 'ring':
           if (call || state !== 'chatting') { signal('busy'); return; }
-          call = { role: 'callee', state: 'incoming', pendingIce: [] };
-          $('call').disabled = true;
-          callUI('Дуудлага ирж байна', [
-            ['Хүлээж авах', 'ok', acceptCall],
+          call = { role: 'callee', state: 'incoming', pendingIce: [], video: m.video === true };
+          $('call').disabled = $('vcall').disabled = true;
+          callUI(call.video ? 'Видео дуудлага ирж байна' : 'Дуудлага ирж байна', [
+            ...(call.video
+              ? [['🎥 Хүлээж авах', 'ok', () => acceptCall(true)], ['📞 Зөвхөн дуугаар', 'secondary', () => acceptCall(false)]]
+              : [['Хүлээж авах', 'ok', () => acceptCall(false)]]),
             ['Татгалзах', 'danger', () => { signal('decline'); endCall('Дуудлагаас татгалзлаа.', false); }],
           ], true);
           if (navigator.vibrate) navigator.vibrate([300, 200, 300]);
@@ -778,6 +786,10 @@
           if (!call || call.role !== 'caller' || call.state !== 'ringing') return;
           clearTimeout(call.ringTimer);
           call.state = 'connecting';
+          if (call.video && m.video !== true) {
+            call.video = call.videoAllowed = false;
+            sys('📞 Нөгөө хүн зөвхөн дуугаар хүлээж авлаа.');
+          }
           callUI('Холбогдож байна…', [['Таслах', 'danger', () => endCall('Дуудлага дууслаа.', true)]]);
           try { await setupPeer(); } catch (e) {
             if (e.message !== 'cancelled') endCall(micError(e), true);
@@ -849,7 +861,8 @@
     }
   });
 
-  $('call').addEventListener('click', startCall);
+  $('call').addEventListener('click', () => startCall(false));
+  $('vcall').addEventListener('click', () => startCall(true));
   socket.on('partner-away', () => endCall('Нөгөө хүн гарсан тул дуудлага тасарлаа.', false));
   socket.on('disconnect', () => endCall('Холболт тасарсан тул дуудлага дууслаа.', false));
 
