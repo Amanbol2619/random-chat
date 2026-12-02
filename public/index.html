@@ -135,7 +135,7 @@
   <form id="setup" class="card">
     <div>
       <h2>Танилцъя</h2>
-      <p>Насаа, хүйсээ оруулаад эсрэг хүйсийн санамсаргүй хүнтэй чатлаарай.</p>
+      <p>Насаа, хүйсээ оруулаад санамсаргүй хүнтэй чатлаарай.</p>
     </div>
     <label class="field">Нас
       <input type="number" id="age" min="18" max="99" placeholder="Жишээ: 24" required>
@@ -274,7 +274,7 @@
     sys(text);
   }
 
-  socket.on('waiting', () => sys('Эсрэг хүйсийн хүн хайж байна…', true));
+  socket.on('waiting', () => sys('Хүн хайж байна…', true));
   socket.on('matched', (p) => {
     const who = startChatting(p, true);
     sys(`Та ${who} хүнтэй холбогдлоо. Мэнд мэдээрэй 👋`);

@@ -49,6 +49,8 @@ const sessions = new Map();
 let waiting = []; // хайж байгаа хүмүүсийн sid
 
 const OPPOSITE = { male: 'female', female: 'male' };
+// true = зөвхөн эсрэг хүйстэй таарна. Одоохондоо унтраасан: хүйс харгалзахгүй хэн ч хэнтэй ч таарна.
+const MATCH_OPPOSITE = false;
 
 function isOnline(s) {
   return !!(s && s.socket && s.socket.connected);
@@ -108,7 +110,9 @@ function findPartner(s) {
   });
 
   const want = OPPOSITE[me.gender];
-  let candidates = waiting.map((id) => sessions.get(id)).filter((w) => w.profile.gender === want && w.sid !== s.sid);
+  let candidates = waiting
+    .map((id) => sessions.get(id))
+    .filter((w) => w.sid !== s.sid && (!MATCH_OPPOSITE || w.profile.gender === want));
   // саяын хүнтэйгээ дахин таарахгүй, өөр хүн байвал
   const fresh = candidates.filter((w) => w.sid !== s.lastPartner);
   if (fresh.length) candidates = fresh;
